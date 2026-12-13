@@ -10,9 +10,7 @@
 
 An end-to-end customer segmentation pipeline with an interactive **Royal Noir & Gold** Streamlit dashboard, built with **Python**, **uv**, **scikit-learn**, and **Plotly**. It processes customer records, engineers outlier-resistant behavioral features, selects the best clustering configuration via Silhouette Score, and supports real-time single-customer simulation in a dark, gold-accented interface.
 
-<!-- After deploying, uncomment this line and replace the URL:
-**[Live Demo → Launch SmartCart on Streamlit Cloud](https://YOUR-APP-URL.streamlit.app/)**
--->
+**[Live Demo → Launch SmartCart on Streamlit Cloud](https://smartcart-segmentation-system.streamlit.app/)**
 
 ---
 
