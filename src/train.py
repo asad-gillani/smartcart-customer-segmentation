@@ -34,6 +34,7 @@ ALGORITHMS = ("kmeans", "agglomerative")
 DEFAULT_K_MIN = 3
 DEFAULT_K_MAX = 8
 SILHOUETTE_SAMPLE_CAP = 5_000
+BUNDLED_SAMPLE_SIZE = 2_000
 
 
 def make_estimator(algorithm: str, k: int, seed: int):
@@ -93,6 +94,10 @@ def train(data: Path, output: Path, k: int | None, k_min: int, k_max: int, seed:
         "fixed_k": k is not None,
         "candidates": candidates,
         "profiles": summarize_segments(features, clusterer.labels_),
+        # Engineered features only (no raw records), so deployed apps can draw charts without data.
+        "sample": features.sample(
+            n=min(len(features), BUNDLED_SAMPLE_SIZE), random_state=seed
+        ).reset_index(drop=True),
         "sklearn_version": sklearn.__version__,
     }
 

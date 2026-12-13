@@ -277,69 +277,91 @@ def load_uploaded_cohort(content: bytes) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner="Segmenting customers...")
-def analyse_cohort(_pipeline, modified: float, raw: pd.DataFrame):
-    features = engineer_features(raw)
+def analyse_features(_pipeline, modified: float, features: pd.DataFrame):
     labels = _pipeline.predict(features)
     matrix = _pipeline.named_steps["preprocess"].transform(features)
     pca = PCA(n_components=3, random_state=42).fit(matrix)
-    return features, labels, pca.transform(matrix), pca
+    return labels, pca.transform(matrix), pca
 
 
 # --------------------------------------------------------------------------------------
 # Persona logic
 # --------------------------------------------------------------------------------------
-def persona_for(row: pd.Series, overall: pd.Series) -> tuple[str, str, str]:
-    """Return (name, description, recommended action) from a segment's relative profile."""
+PERSONAS: dict[str, tuple[str, str]] = {
+    "Gold Tier Elites": (
+        "Top income, top spend, frequent orders.",
+        "Launch invite-only rewards, early access, and concierge service.",
+    ),
+    "Premium Loyalists": (
+        "Strong income and consistently above-average spend.",
+        "Reward loyalty with tiered points and exclusive member perks.",
+    ),
+    "Passionate Enthusiasts": (
+        "Spend well above what their income would suggest.",
+        "Bundle premium upsells and referral incentives.",
+    ),
+    "Untapped Affluents": (
+        "Strong earning power but modest basket value.",
+        "Personalize recommendations and offer premium trials.",
+    ),
+    "Fading Regulars": (
+        "Previously engaged shoppers who are going quiet.",
+        "Trigger win-back campaigns with time-limited offers.",
+    ),
+    "Steady Core": (
+        "Balanced, dependable shoppers.",
+        "Sustain engagement with loyalty points and cross-sell.",
+    ),
+    "Reliable Regulars": (
+        "Consistent mid-level shoppers with room to grow.",
+        "Cross-sell adjacent categories and encourage repeat orders.",
+    ),
+    "Budget Conscious": (
+        "Price-sensitive with lighter, occasional spend.",
+        "Lead with value bundles, discounts, and free-shipping thresholds.",
+    ),
+    "Occasional Browsers": (
+        "Low engagement and small baskets; still exploring.",
+        "Nurture with onboarding journeys and first-order incentives.",
+    ),
+}
+
+
+def persona_candidates(row: pd.Series, overall: pd.Series) -> list[str]:
+    """Persona names that fit a segment, best match first."""
     spend = row["spending_score"] / max(overall["spending_score"], 1e-9)
     income = row["annual_income_k"] / max(overall["annual_income_k"], 1e-9)
     recency = row["recency"] / max(overall["recency"], 1e-9)
     if spend >= 1.15 and income >= 1.0:
-        return (
-            "Gold Tier Elites",
-            "High income, high spend, frequent orders.",
-            "Launch invite-only rewards, early access, and concierge service.",
-        )
+        return ["Gold Tier Elites", "Premium Loyalists", "Passionate Enthusiasts"]
     if spend >= 1.15:
-        return (
-            "Passionate Enthusiasts",
-            "Spend well above what their income would suggest.",
-            "Bundle premium upsells and referral incentives.",
-        )
+        return ["Passionate Enthusiasts", "Premium Loyalists"]
     if income >= 1.15 and spend < 0.85:
-        return (
-            "Untapped Affluents",
-            "Strong earning power but modest basket value.",
-            "Personalize recommendations and offer premium trials.",
-        )
+        return ["Untapped Affluents", "Reliable Regulars"]
     if recency >= 1.25:
-        return (
-            "Fading Regulars",
-            "Previously engaged shoppers who are going quiet.",
-            "Trigger win-back campaigns with time-limited offers.",
-        )
+        return ["Fading Regulars", "Occasional Browsers"]
     if spend < 0.85:
-        return (
-            "Budget Conscious",
-            "Price-sensitive with lighter, occasional spend.",
-            "Lead with value bundles, discounts, and free-shipping thresholds.",
-        )
-    return (
-        "Steady Core",
-        "Balanced, dependable shoppers.",
-        "Sustain engagement with loyalty points and cross-sell.",
-    )
+        return ["Budget Conscious", "Occasional Browsers"]
+    return ["Steady Core", "Reliable Regulars"]
 
 
 def build_segment_meta(profiles: pd.DataFrame) -> pd.DataFrame:
-    """Rank segments by spending score and attach persona, label, and color."""
+    """Rank segments by spending score and give each a unique persona, label, and color."""
     weights = profiles["customers"].to_numpy(dtype=float)
     if weights.sum() == 0:
         weights = np.ones(len(profiles))
     overall = pd.Series({c: np.average(profiles[c], weights=weights) for c in NUMERIC_FEATURES})
     order = profiles.sort_values("spending_score", ascending=False).index
+    used: set[str] = set()
     rows = []
     for rank, seg in enumerate(order, start=1):
-        name, desc, action = persona_for(profiles.loc[seg], overall)
+        candidates = persona_candidates(profiles.loc[seg], overall)
+        # Highest-ranked segments pick first, so every segment ends up with a distinct name.
+        name = next((n for n in candidates if n not in used), None)
+        if name is None:
+            name = next(n for n in PERSONAS if n not in used)
+        used.add(name)
+        desc, action = PERSONAS[name]
         rows.append(
             {
                 "segment": seg,
@@ -440,18 +462,24 @@ if raw_cohort is None and DATA_PATH.exists():
     cohort_source = "data/raw/customers.csv"
 
 features = labels = coords = pca = None
+using_sample = False
 if raw_cohort is not None:
-    features, labels, coords, pca = analyse_cohort(pipeline, model_mtime, raw_cohort)
+    features = engineer_features(raw_cohort)
     unmapped = [c for c in NUMERIC_FEATURES if features[c].notna().sum() == 0]
     if unmapped:
         st.warning(
             "These engineered fields could not be derived from the CSV and were imputed: "
             + ", ".join(unmapped)
         )
+elif report and report.get("sample") is not None:
+    # Deployed apps have no raw CSV, so fall back to the sample bundled with the model.
+    features, cohort_source, using_sample = report["sample"], "the model's built-in sample", True
+if features is not None:
+    labels, coords, pca = analyse_features(pipeline, model_mtime, features)
 
 segment_ids = list(clusterer.classes_)
 model_profiles = report["profiles"] if report else None
-if features is not None:
+if features is not None and not using_sample:
     profiles = summarize_segments(features, labels).reindex(segment_ids)
     if model_profiles is not None:
         profiles = profiles.fillna(model_profiles.reindex(segment_ids))
@@ -574,7 +602,13 @@ if features is None:
         "the statistics stored in the trained model."
     )
 else:
-    st.caption(f"Analytics based on {len(features):,} customers from {cohort_source}.")
+    if using_sample:
+        st.caption(
+            f"Charts show a representative sample of {len(features):,} of {total:,} customers. "
+            "Upload a CSV in the left panel to analyse your own data."
+        )
+    else:
+        st.caption(f"Analytics based on {len(features):,} customers from {cohort_source}.")
     label_of = meta["label"]
     color_map = dict(zip(meta["label"], meta["color"], strict=True))
     order = list(ranked["label"])
@@ -639,10 +673,12 @@ else:
 
     with tab_dist:
         left, right = st.columns(2)
-        sizes = (
-            pd.Series(labels).map(label_of).value_counts().reindex(order).fillna(0).reset_index()
+        sizes = pd.DataFrame(
+            {
+                "Segment": ranked["label"].to_numpy(),
+                "Customers": profiles.loc[ranked.index, "customers"].astype(int).to_numpy(),
+            }
         )
-        sizes.columns = ["Segment", "Customers"]
         bar = px.bar(
             sizes,
             x="Segment",
